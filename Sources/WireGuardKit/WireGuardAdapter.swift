@@ -51,6 +51,15 @@ public class WireGuardAdapter {
     /// Tracks whether the tunnel has ever had a successful handshake during the lifetime of this adapter instance.
     private var everHadHandshake = false
 
+    /// Latest path satisfiable state from NWPathMonitor.
+    private var lastObservedPathIsSatisfiable: Bool = true
+
+    /// Pending backend pause (to avoid pausing during brief Wi‑Fi<->LTE handover windows).
+    private var pendingOfflinePauseWorkItem: DispatchWorkItem?
+
+    /// Delay before pausing backend on `.unsatisfied`. Helps stability during network transitions.
+    private let offlinePauseDelaySeconds: TimeInterval = 2.5
+
     /// Packet tunnel provider.
     private weak var packetTunnelProvider: NEPacketTunnelProvider?
 
@@ -240,6 +249,8 @@ public class WireGuardAdapter {
 
             self.networkMonitor?.cancel()
             self.networkMonitor = nil
+            self.pendingOfflinePauseWorkItem?.cancel()
+            self.pendingOfflinePauseWorkItem = nil
 
             self.state = .stopped
 
@@ -459,6 +470,12 @@ public class WireGuardAdapter {
             wgBumpSockets(handle)
         }
         #elseif os(iOS)
+        self.lastObservedPathIsSatisfiable = path.status.isSatisfiable
+        if self.lastObservedPathIsSatisfiable {
+            pendingOfflinePauseWorkItem?.cancel()
+            pendingOfflinePauseWorkItem = nil
+        }
+
         switch self.state {
         case .started(let handle, let settingsGenerator):
             self.updateEverHadHandshake(handle: handle)
@@ -471,10 +488,7 @@ public class WireGuardAdapter {
                 wgBumpSockets(handle)
             } else {
                 if self.shouldPauseBackendOnUnsatisfiedPath() {
-                    self.logHandler(.verbose, "Connectivity offline, pausing backend.")
-
-                    self.state = .temporaryShutdown(settingsGenerator)
-                    wgTurnOff(handle)
+                    self.scheduleOfflinePauseIfStillOffline(handle: handle, settingsGenerator: settingsGenerator)
                 } else {
                     let remaining = self.remainingUnsatisfiedGraceSeconds()
                     if remaining > 0 {
@@ -562,6 +576,25 @@ public class WireGuardAdapter {
                 break
             }
         }
+    }
+
+    private func scheduleOfflinePauseIfStillOffline(handle: Int32, settingsGenerator: PacketTunnelSettingsGenerator) {
+        pendingOfflinePauseWorkItem?.cancel()
+
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            guard !self.lastObservedPathIsSatisfiable else { return }
+            guard self.shouldPauseBackendOnUnsatisfiedPath() else { return }
+
+            guard case .started(let currentHandle, let currentGenerator) = self.state, currentHandle == handle else { return }
+
+            self.logHandler(.verbose, "Connectivity offline, pausing backend (delayed \(self.offlinePauseDelaySeconds)s).")
+            self.state = .temporaryShutdown(currentGenerator)
+            wgTurnOff(handle)
+        }
+
+        pendingOfflinePauseWorkItem = item
+        workQueue.asyncAfter(deadline: .now() + offlinePauseDelaySeconds, execute: item)
     }
 }
 
