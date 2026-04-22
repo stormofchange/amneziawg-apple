@@ -15,7 +15,22 @@ LIPO ?= lipo
 DESTDIR ?= $(CONFIGURATION_BUILD_DIR)
 BUILDDIR ?= $(CONFIGURATION_TEMP_DIR)/wireguard-go-bridge
 
-CFLAGS_PREFIX := $(if $(DEPLOYMENT_TARGET_CLANG_FLAG_NAME),-$(DEPLOYMENT_TARGET_CLANG_FLAG_NAME)=$($(DEPLOYMENT_TARGET_CLANG_ENV_NAME)),) -isysroot $(SDKROOT) -arch
+ifeq ($(strip $(DEPLOYMENT_TARGET_CLANG_FLAG_NAME)),)
+ifeq ($(PLATFORM_NAME),iphoneos)
+IPHONEOS_DEPLOYMENT_TARGET ?= 16.0
+DEPLOYMENT_TARGET_FLAG := -miphoneos-version-min=$(IPHONEOS_DEPLOYMENT_TARGET)
+else ifeq ($(PLATFORM_NAME),iphonesimulator)
+IPHONEOS_DEPLOYMENT_TARGET ?= 16.0
+DEPLOYMENT_TARGET_FLAG := -mios-simulator-version-min=$(IPHONEOS_DEPLOYMENT_TARGET)
+else ifeq ($(PLATFORM_NAME),macosx)
+MACOSX_DEPLOYMENT_TARGET ?= 13.0
+DEPLOYMENT_TARGET_FLAG := -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET)
+endif
+else
+DEPLOYMENT_TARGET_FLAG := -$(DEPLOYMENT_TARGET_CLANG_FLAG_NAME)=$($(DEPLOYMENT_TARGET_CLANG_ENV_NAME))
+endif
+
+CFLAGS_PREFIX := $(DEPLOYMENT_TARGET_FLAG) -isysroot $(SDKROOT) -arch
 GOARCH_arm64 := arm64
 GOARCH_x86_64 := amd64
 GOOS_macosx := darwin
@@ -53,7 +68,7 @@ $(DESTDIR)/libwg-go.a: $(foreach ARCH,$(ARCHS),$(BUILDDIR)/libwg-go-$(ARCH).a)
 	$(LIPO) -create -output "$@" $^
 
 clean:
-	rm -rf "$(BUILDDIR)" "$(DESTDIR)/libwg-go.a" "$(DESTDIR)/wireguard-go-version.h"
+	rm -rf "$(BUILDDIR)" "$(DESTDIR)/libwg-go.a" "$(DESTDIR)/wireguard-go-version.h" "$(DESTDIR)"/libwg-go-*.h
 
 install: build
 
